@@ -2365,7 +2365,21 @@ body.swatter-near * { cursor: none; }
   /* Offset so the pad -- not the handle -- sits under the pointer. */
   margin: -34px 0 0 -12px;
   rotate: -22deg;
-  transition: rotate 0.13s ease-out;
+  /* Mounted for the fly's whole life and shown by class rather than by
+     mounting, so crossing the proximity threshold cannot tear down the
+     element mid-swing. Hidden state must not eat clicks or get read out --
+     visibility handles both, and animates alongside opacity. */
+  opacity: 0;
+  visibility: hidden;
+  transition: rotate 0.13s ease-out, opacity 0.12s linear,
+    visibility 0s linear 0.12s;
+}
+
+.swatter-on {
+  opacity: 1;
+  visibility: visible;
+  transition: rotate 0.13s ease-out, opacity 0.12s linear,
+    visibility 0s linear 0s;
 }
 
 /* Wind up, snap through, overshoot, settle. The rotate property animates
@@ -2383,6 +2397,7 @@ body.swatter-near * { cursor: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .swatter { transition: none; }
+  .swatter-on { transition: none; }
   .swatter-swing { animation: none; }
 }
 @media (hover: none) {

@@ -44,10 +44,15 @@ export default function ShameCritters() {
   const [drops, setDrops] = useState([]);
   const [flyVisible, setFlyVisible] = useState(false);
   const [splat, setSplat] = useState(null);
-  const [swatter, setSwatter] = useState(null);
+  const [near, setNear] = useState(false);
   const [swinging, setSwinging] = useState(false);
   const [mounted, setMounted] = useState(false);
   const flyRef = useRef(null);
+  const swatterRef = useRef(null);
+  // Latest pointer position, and the current proximity verdict. Both live in
+  // refs so the rAF loop can read and update them without re-rendering.
+  const pointerRef = useRef(null);
+  const nearRef = useRef(false);
   // Live viewport position, kept in a ref so the click handler can read it
   // without the animation loop having to push it through React state.
   const posRef = useRef({ x: 0, y: 0, rot: 0 });
@@ -119,14 +124,31 @@ export default function ShameCritters() {
   // Previously this was `cursor: url(...)` applied to <body> for as long as the
   // fly was alive, which meant the whole page had a swatter cursor whether or
   // not you were anywhere near it. It also could not animate: a CSS cursor
-  // swaps between two static images with no motion in between.
+  // swaps between two static images with no motion in between. So the swatter
+  // is a real element that follows the pointer inside the proximity band.
   //
-  // So the swatter is a real element that follows the pointer inside the
-  // proximity band and hides again outside it, which both matches the intent
-  // and gives the swat something to animate.
+  // It is driven from a rAF loop, with the element permanently mounted for as
+  // long as the fly is alive. Both of those matter, and both were visible as
+  // glitches on approach:
+  //
+  //  - Proximity depends on the FLY's position, not just the pointer's, and
+  //    the fly moves every frame. Recomputing only inside `pointermove` meant
+  //    a stationary pointer never learned the fly had darted off, while a
+  //    moving pointer sampled a fly that was crossing the threshold several
+  //    times a second.
+  //  - Reacting to each of those crossings by mounting and unmounting the
+  //    <img> tore the element down and rebuilt it -- killing any in-flight
+  //    swing -- and toggled `cursor: none` on <body> at the same rate, so the
+  //    system cursor strobed as you closed in on the fly.
+  //
+  // Hysteresis closes the remaining gap: the swatter appears at SHOW_RANGE but
+  // does not leave until the pointer is past HIDE_RANGE, so a fly hovering
+  // right on the threshold cannot chatter the state. Only genuine crossings
+  // reach React; the per-frame position is written straight to the node.
   useEffect(() => {
     if (!flyVisible || splat) {
-      setSwatter(null);
+      nearRef.current = false;
+      setNear(false);
       document.body.classList.remove("swatter-near");
       return;
     }
@@ -134,45 +156,76 @@ export default function ShameCritters() {
     // close enough to connect -- it should read as an invitation, not as a
     // hit indicator.
     const SHOW_RANGE = 150;
-    let frame = 0;
+    const HIDE_RANGE = 210;
 
     const onMove = (e) => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        const { x, y } = posRef.current;
-        const dx = e.clientX - x;
-        const dy = e.clientY - y;
-        const near = Math.sqrt(dx * dx + dy * dy) <= SHOW_RANGE;
-        setSwatter(near ? { x: e.clientX, y: e.clientY } : null);
-        document.body.classList.toggle("swatter-near", near);
-      });
+      pointerRef.current = { x: e.clientX, y: e.clientY };
     };
     const onLeave = () => {
-      setSwatter(null);
-      document.body.classList.remove("swatter-near");
+      pointerRef.current = null;
     };
+
+    const setNearState = (value) => {
+      if (value === nearRef.current) return;
+      nearRef.current = value;
+      setNear(value);
+      document.body.classList.toggle("swatter-near", value);
+    };
+
+    let raf = requestAnimationFrame(function tick() {
+      raf = requestAnimationFrame(tick);
+      const el = swatterRef.current;
+      if (!el) return;
+
+      const p = pointerRef.current;
+      // No pointer seen yet, or it has left the window entirely.
+      if (!p) {
+        setNearState(false);
+        return;
+      }
+
+      const { x, y } = posRef.current;
+      const dist = Math.hypot(p.x - x, p.y - y);
+      setNearState(nearRef.current ? dist <= HIDE_RANGE : dist <= SHOW_RANGE);
+
+      // Tracked every frame regardless of visibility, so the swatter is
+      // already in the right place the instant it fades in rather than
+      // sliding in from wherever it was last shown.
+      el.style.transform = `translate3d(${p.x}px, ${p.y}px, 0)`;
+    });
 
     window.addEventListener("pointermove", onMove, { passive: true });
     document.addEventListener("pointerleave", onLeave);
     return () => {
-      if (frame) cancelAnimationFrame(frame);
+      cancelAnimationFrame(raf);
       window.removeEventListener("pointermove", onMove);
       document.removeEventListener("pointerleave", onLeave);
+      nearRef.current = false;
       document.body.classList.remove("swatter-near");
     };
   }, [flyVisible, splat]);
 
-  // Swing on every press, whether or not it connects -- a swing that only
-  // animated on a hit would feel unresponsive on the misses.
+  // Swing on every press inside the proximity band, whether or not it
+  // connects -- a swing that only animated on a hit would feel unresponsive
+  // on the misses. Presses outside the band are ignored: the swatter is not
+  // on screen for those, and leaving the animation to run anyway meant a
+  // click across the page could hand you a half-finished swing if you then
+  // moved back toward the fly inside the 320ms window.
   useEffect(() => {
     if (!flyVisible || splat) return;
+    let timer = 0;
     const onDown = () => {
+      if (!nearRef.current) return;
       setSwinging(true);
-      window.setTimeout(() => setSwinging(false), 320);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setSwinging(false), 320);
     };
     window.addEventListener("pointerdown", onDown);
-    return () => window.removeEventListener("pointerdown", onDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointerdown", onDown);
+      setSwinging(false);
+    };
   }, [flyVisible, splat]);
 
   useEffect(() => {
@@ -296,16 +349,19 @@ export default function ShameCritters() {
       {/* Follows the pointer only inside the proximity band. Viewport-fixed,
           unlike the splat, because it tracks the cursor rather than the page. */}
       {mounted &&
-        swatter &&
+        flyVisible &&
+        !splat &&
         createPortal(
           <img
-            className={`swatter${swinging ? " swatter-swing" : ""}`}
+            ref={swatterRef}
+            className={`swatter${near ? " swatter-on" : ""}${
+              swinging ? " swatter-swing" : ""
+            }`}
             src="/swatter.png"
             alt=""
             aria-hidden="true"
             width="48"
             height="48"
-            style={{ transform: `translate3d(${swatter.x}px, ${swatter.y}px, 0)` }}
           />,
           document.body
         )}
