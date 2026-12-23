@@ -87,10 +87,10 @@ export default function BackspaceBadge() {
       <span className="bbs-by">by</span>
       <img
         className="bbs-logo"
-        src="/backspace-logo.svg"
+        src="/backspace-logo-animated.svg"
         alt="Backspace"
-        width="78"
-        height="40"
+        width="58"
+        height="32"
         loading="lazy"
         decoding="async"
       />
